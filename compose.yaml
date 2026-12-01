@@ -1,0 +1,132 @@
+name: talkwarden
+x-app: &app
+  build: { context: ., target: runtime }
+  environment: &env
+    DATABASE_URL: postgres://talkwarden:talkwarden-local@postgres:5432/talkwarden
+    CODEX_BRIDGE_URL: http://codex-bridge:3002
+    HOST_UI_PORT: ${UI_PORT:-19100}
+    HOST_API_PORT: ${API_PORT:-19101}
+    UI_ORIGIN: ${PUBLIC_APP_URL:-http://localhost:${UI_PORT:-19100}}
+    ALLOWED_ORIGINS: ${PUBLIC_APP_URL:-http://localhost:${UI_PORT:-19100}},http://localhost:${UI_PORT:-19100},http://127.0.0.1:${UI_PORT:-19100},http://localhost:${API_PORT:-19101},http://127.0.0.1:${API_PORT:-19101}
+    ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  volumes: [secrets:/secrets]
+  init: true
+services:
+  postgres:
+    image: postgres:17.5-alpine
+    environment:
+      POSTGRES_USER: talkwarden
+      POSTGRES_PASSWORD: talkwarden-local
+      POSTGRES_DB: talkwarden
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      { test: [CMD-SHELL, pg_isready -U talkwarden], interval: 5s, timeout: 3s, retries: 20 }
+  migrate:
+    <<: *app
+    command: [sh, -c, 'bun infra/preflight.ts && bun run migrate']
+    depends_on: { postgres: { condition: service_healthy } }
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+    command: [bun, run, api]
+    ports: ['127.0.0.1:${API_PORT:-19101}:3000']
+    depends_on:
+      {
+        migrate: { condition: service_completed_successfully },
+        codex-bridge: { condition: service_healthy },
+      }
+    healthcheck:
+      {
+        test:
+          [CMD, bun, -e, 'process.exit((await fetch("http://localhost:3000/api/health")).ok?0:1)'],
+        interval: 10s,
+        timeout: 4s,
+        retries: 10,
+      }
+  worker:
+    <<: *app
+    command: [bun, run, worker]
+    stop_grace_period: 120s
+    depends_on:
+      {
+        migrate: { condition: service_completed_successfully },
+        codex-bridge: { condition: service_healthy },
+      }
+    healthcheck:
+      {
+        test:
+          [
+            CMD,
+            bun,
+            -e,
+            'const f=Bun.file("/tmp/worker-heartbeat");process.exit((await f.exists()) && Date.now()-Number(await f.text())<120000?0:1)',
+          ],
+        interval: 20s,
+        timeout: 4s,
+        retries: 10,
+      }
+  dashboard:
+    build: { context: ., target: dashboard }
+    environment:
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-}
+      TALKWARDEN_LOCAL_DEMO_PASSWORD: ${TALKWARDEN_LOCAL_DEMO_PASSWORD:-}
+    ports: ['127.0.0.1:${UI_PORT:-19100}:80']
+    depends_on: { api: { condition: service_healthy } }
+    healthcheck:
+      {
+        test: [CMD, wget, -q, --spider, http://127.0.0.1/],
+        interval: 10s,
+        timeout: 3s,
+        retries: 10,
+      }
+  codex-bridge:
+    restart: unless-stopped
+    build: { context: ., dockerfile: apps/codex-bridge/Dockerfile }
+    environment:
+      CODEX_HOME: /codex
+      CODEX_MODEL: ${CODEX_MODEL:-}
+    volumes: [codex-auth:/codex]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    init: true
+    healthcheck:
+      {
+        test:
+          [
+            CMD,
+            node,
+            -e,
+            'fetch("http://localhost:3002/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+          ],
+        interval: 10s,
+        timeout: 3s,
+        retries: 10,
+      }
+  checks:
+    <<: *app
+    profiles: [tools]
+    command: [sh, -c, 'bun run check']
+  browser:
+    image: mcr.microsoft.com/playwright:v1.58.2-noble
+    profiles: [tools]
+    working_dir: /app
+    volumes: ['.:/app']
+    environment:
+      BASE_URL: http://localhost:${UI_PORT:-19100}
+      BROWSER_PROXY: http://dashboard:80
+    command: [node, tests/browser.mjs]
+    depends_on: { dashboard: { condition: service_healthy } }
+  community:
+    build: { context: ., dockerfile: apps/community-runner/Dockerfile }
+    profiles: [tools]
+    stdin_open: true
+volumes:
+  postgres-data:
+  secrets:
+  codex-auth:

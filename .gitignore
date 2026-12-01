@@ -1,0 +1,24 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+/.secrets/
+/compose.override.yaml
+/compose.override.yml
+
+# Dependencies, builds, and test output
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+/artifacts/
+
+# Local backups and tooling
+*.dump
+*.sql.gz
+*.sql.enc
+*.log
+.DS_Store
+.codebase-memory/

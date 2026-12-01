@@ -1,0 +1,8 @@
+node_modules/
+artifacts/
+**/dist/
+bun.lock
+# Preserve the user's original planning documents verbatim.
+docs/plans/0*.md
+docs/plans/1[0-3]-*.md
+docs/plans/README.md
